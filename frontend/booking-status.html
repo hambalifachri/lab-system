@@ -5,9 +5,11 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>Status Booking Laboratorium</title>
   <link rel="stylesheet" href="/lab.css">
+  <link rel="stylesheet" href="/booking-print.css">
+  <script src="/booking-print.js"></script>
 </head>
 <body>
-  <main class="page" style="max-width:860px">
+  <main class="page booking-screen" style="max-width:860px">
     <header class="topbar no-print">
       <div class="brand"><div class="logo">L</div><div><h1>Status Booking</h1><div class="muted small">Periksa persetujuan dan peraturan laboratorium.</div></div></div>
       <nav class="nav"><a class="btn secondary" href="/booking.html">Booking Baru</a><a class="btn secondary" href="/schedule.html">Jadwal</a></nav>
@@ -36,6 +38,7 @@
       </div>
     </section>
   </main>
+  <article id="bookingDocument" class="booking-document" hidden aria-label="Dokumen bukti booking"></article>
 
   <script>
     const labels = { pending:"Menunggu persetujuan", approved:"Disetujui", rejected:"Ditolak", cancelled:"Dibatalkan" };
@@ -69,6 +72,7 @@
         acceptBox.hidden = accepted; acceptButton.hidden = accepted;
         acceptedNotice.className = accepted ? "status-message show success" : "status-message success";
         acceptedNotice.textContent = accepted ? `Peraturan telah disetujui pada ${new Date(row.rules_accepted_at).toLocaleString("id-ID", { timeZone: "Asia/Jakarta", hour12: false })} WIB.` : "";
+        renderBookingDocument(row, result.rules || [], currentCode);
         resultCard.hidden = false;
       } catch (error) { showMessage(error.message, "error"); }
     }
