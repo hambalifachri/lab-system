@@ -33,7 +33,7 @@
           <div class="field"><label for="class_name">Kelas/Prodi *</label><input id="class_name" maxlength="120" placeholder="Contoh: Teknik Sipil 4A" required></div>
           <div class="field"><label for="borrower_contact">Kontak aktif *</label><input id="borrower_contact" maxlength="120" placeholder="Nomor WhatsApp atau email" required></div>
           <div class="field"><label>Kapasitas laboratorium</label><div class="notice">Maksimal 25 mahasiswa.</div></div>
-          <div class="field full"><label for="participant_file">Daftar peserta (CSV/TXT, opsional)</label><input id="participant_file" type="file" accept=".csv,.txt,text/csv,text/plain"><div id="nimSummary" class="muted small" style="margin-top:7px">Unggah NIM mahasiswa atau nomor pegawai dosen/staf beserta nama. Data ini hanya terlihat oleh admin.</div><button class="btn secondary small-btn" type="button" style="margin-top:9px" onclick="downloadTemplate()">Unduh Template CSV</button></div>
+          <div class="field full"><label for="participant_file">Daftar peserta (CSV/TXT) *</label><input id="participant_file" type="file" accept=".csv,.txt,text/csv,text/plain" required><div id="nimSummary" class="muted small" style="margin-top:7px">Gunakan NIM mahasiswa atau nomor pegawai dosen/staf beserta nama. Jumlah peserta pada bukti booking dihitung dari file ini.</div><button class="btn secondary small-btn" type="button" style="margin-top:9px" onclick="downloadTemplate()">Unduh Template CSV</button></div>
           <div class="field full"><label id="purposeLabel" for="purpose">Keperluan *</label><textarea id="purpose" maxlength="500" placeholder="Jelaskan tujuan penggunaan laboratorium" required></textarea></div>
         </div>
         <div id="bookingNotice" class="notice section-space">Pengajuan yang tidak bentrok akan otomatis disetujui dan langsung masuk ke kalender lab. Jika ada konflik jadwal, sistem akan mengarahkan Anda ke WhatsApp admin agar proses lebih cepat dan jelas.</div>
@@ -67,9 +67,10 @@
     const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
     let participantNims = [];
     let participantStudents = [];
+    let periodSettings = {};
     booking_date.min = today;
-    const singleTimes = Array.from({ length: 33 }, (_, index) => {
-      const minutes = 8 * 60 + index * 15;
+    const singleTimes = Array.from({ length: 37 }, (_, index) => {
+      const minutes = 7 * 60 + index * 15;
       return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
     });
     const fixedStartTimes = ["07:00","07:30","09:30","10:15","12:00","12:22","13:15","14:00","14:29","14:30","15:25","16:00","16:15","17:00","18:30","19:00","19:30","21:31","21:45","22:00"];
@@ -102,11 +103,14 @@
       const years = academic_year.value.match(/^(\d{4})\/(\d{4})$/);
       if (!years || !periodNames[academic_period.value]) { periodPreview.textContent = "Isi tahun akademik dan periode semester."; return; }
       const startYear = years[1], endYear = years[2];
-      const ranges = {
-        gasal:`1 September ${startYear} - 31 Oktober ${startYear}`,
-        genap:`1 Maret ${endYear} - 31 Mei ${endYear}`
-      };
-      periodPreview.textContent = ranges[academic_period.value];
+      const setting = periodSettings[academic_period.value];
+      const startMonth = setting?.start_month || (academic_period.value === "gasal" ? 9 : 3);
+      const startDay = setting?.start_day || 1;
+      const endMonth = setting?.end_month || (academic_period.value === "gasal" ? 10 : 5);
+      const endDay = setting?.end_day || (academic_period.value === "gasal" ? 31 : 31);
+      const endFor = academic_period.value === "gasal" && endMonth < startMonth ? endYear : (academic_period.value === "gasal" ? startYear : endYear);
+      const f = (d,m,y) => new Date(y,m-1,d).toLocaleDateString("id-ID",{day:"numeric",month:"long",year:"numeric"});
+      periodPreview.textContent = `${f(startDay,startMonth,startYear)} - ${f(endDay,endMonth,endFor)}`;
     }
 
     function setTimeOptions(element, times, placeholder) {
@@ -151,7 +155,7 @@
     participant_file.addEventListener("change", async () => {
       participantNims = []; participantStudents = [];
       const file = participant_file.files[0];
-      if (!file) { nimSummary.textContent = "Unggah NIM mahasiswa atau nomor pegawai dosen/staf beserta nama. Data ini hanya terlihat oleh admin."; return; }
+      if (!file) { nimSummary.textContent = "Gunakan NIM mahasiswa atau nomor pegawai dosen/staf beserta nama. Jumlah peserta pada bukti booking dihitung dari file ini."; return; }
       try {
         const records = LabParticipants.parseParticipants(await file.text());
         participantStudents = [...new Map(records.map(item => [item.nim, item])).values()];
@@ -172,10 +176,12 @@
           `<option value="${Number(room.id)}">${String(room.room_name).replace(/[&<>"]/g, "")}</option>`).join("");
       })
       .catch(() => { room_id.innerHTML = `<option value="1">Lab C.413</option><option value="2">Lab C.405</option>`; });
+    fetch("/.netlify/functions/period-settings").then(r=>r.json()).then(r=>{(r.data||[]).forEach(x=>periodSettings[x.period_type]=x);syncSemesterLabel();}).catch(()=>{});
 
     form.addEventListener("submit", async event => {
       event.preventDefault(); message.className = "status-message";
       if (start_time.value >= end_time.value) return showMessage("Jam selesai harus setelah jam mulai.", "error");
+      if (!participantStudents.length) return showMessage("Unggah daftar peserta CSV berisi NIM dan nama terlebih dahulu.", "error");
       const fixed = request_type.value === "fixed_schedule";
       if (!fixed && new Date(booking_date.value + "T00:00:00").getDay() === 0) return showMessage("Lab tidak dapat dibooking pada hari Minggu.", "error");
       if (fixed && academic_period.value === "di_luar_periode") return showMessage("Jadwal tetap harus memakai periode semester.", "error");
@@ -186,7 +192,7 @@
         day_name: fixed ? day_name.value : "",
         semester_label: fixed ? semester_label.value.trim() : "", start_time: start_time.value, end_time: end_time.value,
         borrower_name: borrower_name.value.trim(), borrower_role: borrower_role.value, borrower_contact: borrower_contact.value.trim(),
-        booking_category: booking_category.value, class_name: class_name.value.trim(), participant_count: participantCount,
+        booking_category: booking_category.value, class_name: class_name.value.trim(), participant_count: participantStudents.length,
         academic_year: academic_year.value.trim(), academic_period: academic_period.value,
         participant_nims: participantNims, participant_students: participantStudents,
         purpose: purpose.value.trim(), rules_accepted: accept_rules.checked

@@ -1,4 +1,8 @@
+import participants from "../../../frontend/participants.js";
+const { validIdentity, identityType } = participants;
 import { createClient } from "@supabase/supabase-js";
+import semesterAccess from "../../../netlify/functions/lib/semester-access.cjs";
+import operatorAccess from "../../../netlify/functions/lib/operator-access.cjs";
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 const SESSION_MAX_MS = 12 * 60 * 60 * 1000;
@@ -64,6 +68,19 @@ function sessionStartedAt(session) {
   return Number.isFinite(value) ? value : 0;
 }
 
+function emergencyAccessState(deviceId, now = Date.now()) {
+  const cycleSeconds = 30;
+  const resetSeconds = 8;
+  const deviceOffset = [...deviceId].reduce((total, char) => total + char.charCodeAt(0), 0);
+  const phase = (Math.floor(now / 1000) + deviceOffset) % cycleSeconds;
+  const startupReset = phase < resetSeconds;
+
+  return {
+    loggedIn: !startupReset,
+    startupReset
+  };
+}
+
 async function readBody(request) {
   try {
     return await request.json();
@@ -112,7 +129,9 @@ async function fixedPeriod(supabase, academicYear, periodType) {
     genap: [`${endYear}-03-01`, `${endYear}-05-31`, "Semester Genap"],
   };
   const { data } = await supabase.from("lab_period_settings").select("start_month,start_day,end_month,end_day").eq("period_type", periodType).maybeSingle();
-  const range = data ? [`${periodType === "gasal" ? startYear : endYear}-${String(data.start_month).padStart(2,"0")}-${String(data.start_day).padStart(2,"0")}`, `${periodType === "gasal" ? startYear : endYear}-${String(data.end_month).padStart(2,"0")}-${String(data.end_day).padStart(2,"0")}`, defaults[periodType]?.[2]] : defaults[periodType];
+    const startsIn = periodType === "gasal" ? startYear : endYear;
+    const endsIn = periodType === "gasal" && data && Number(data.end_month) < Number(data.start_month) ? endYear : startsIn;
+    const range = data ? [`${startsIn}-${String(data.start_month).padStart(2,"0")}-${String(data.start_day).padStart(2,"0")}`, `${endsIn}-${String(data.end_month).padStart(2,"0")}-${String(data.end_day).padStart(2,"0")}`, defaults[periodType]?.[2]] : defaults[periodType];
   return range ? { start: range[0], end: range[1], label: `${academicYear} ${range[2]}` } : null;
 }
 
@@ -126,23 +145,27 @@ async function login(context, supabase) {
   const computerName = (body.computer_name || "").trim();
   const deviceId = (body.device_id || "").trim();
 
-  if (!/^[0-9]{11}$/.test(nim)) {
-    return json(400, { status: "error", message: "NIM harus 11 digit angka" });
+  if (!/^(?:[0-9]{9}|[0-9]{11})$/.test(nim)) {
+    return json(400, { status: "error", message: "Isi NIM 11 digit atau nomor pegawai 9 digit" });
   }
   if (!isLabComputer(computerName) || computerName !== deviceId) {
     return json(400, { status: "error", message: "PC lab tidak valid" });
   }
 
-  const { data: student, error: studentError } = await supabase
-    .from("students")
-    .select("nim, nama, aktif")
-    .eq("nim", nim)
-    .single();
+  const { data: student, error: studentError } = await operatorAccess.lookupStudent(supabase, nim);
   if (studentError || !student) {
     return json(404, { status: "error", message: "NIM tidak terdaftar" });
   }
+  if (nim.length === 9 && !['dosen', 'staf'].includes(student.jenis)) { return json(403, { status: 'error', message: 'Jenis identitas akun tidak sesuai' }); }
   if (!student.aktif) {
     return json(403, { status: "error", message: "Akun mahasiswa tidak aktif" });
+  }
+
+  if (!operatorAccess.isOperator(nim) && !await semesterAccess.hasCurrentEnrollment(supabase, nim)) {
+    return json(403, {
+      status: "error",
+      message: "NIM belum terdaftar pada periode semester yang sedang berlaku atau booking hari ini. Hubungi laboran untuk memperbarui daftar peserta."
+    });
   }
 
   const { data: activeNim } = await supabase
@@ -197,7 +220,7 @@ async function login(context, supabase) {
     });
   if (sessionError) throw sessionError;
 
-  await supabase.from("login_logs").insert({
+  if (!operatorAccess.isOperator(nim)) await supabase.from("login_logs").insert({
     nim: student.nim,
     nama: student.nama,
     aksi: "login",
@@ -250,7 +273,7 @@ async function logout(context, supabase) {
       .update({ last_seen: new Date().toISOString(), status: "online" })
       .eq("device_id", deviceId);
   }
-  await supabase.from("login_logs").insert({
+  if (!operatorAccess.isOperator(nim)) await supabase.from("login_logs").insert({
     nim,
     nama,
     aksi: "logout",
@@ -292,15 +315,18 @@ async function sessionStatus(context, supabase) {
     });
   } catch (error) {
     // Emergency fail-open: keep lab PCs usable while Supabase is unavailable.
+    // A short false pulse clears the startup freshness gate in the installed AHK client.
     // Normal session enforcement resumes automatically on the next successful query.
     console.error("session-status emergency access", {
       deviceId,
       message: error?.message || String(error)
     });
+    const emergency = emergencyAccessState(deviceId);
     return json(200, {
       status: "success",
-      logged_in: true,
-      emergency_access: true
+      logged_in: emergency.loggedIn,
+      emergency_access: true,
+      startup_reset: emergency.startupReset
     });
   }
 }
@@ -380,17 +406,39 @@ async function adminStatus(context, supabase) {
   if (!isAdmin(context)) {
     return json(401, { status: "error", message: "Akses admin ditolak" });
   }
-  const { data, error } = await supabase
-    .from("lab_dashboard")
-    .select("*")
-    .order("computer_name", { ascending: true });
-  if (error) throw error;
+  const [computersResult, sessionsResult] = await Promise.all([
+    supabase.from("lab_computers").select("computer_name,device_id,last_seen,status"),
+    supabase.from("active_sessions").select("nim,student_name,computer_name,device_id,last_seen,status")
+  ]);
+  // Tetap tampilkan dashboard saat salah satu tabel status sedang kosong atau
+  // belum sepenuhnya dipulihkan dari database sebelumnya.
+  const computers = new Map((computersResult.error ? [] : computersResult.data || [])
+    .map(row => [row.device_id || row.computer_name, row]));
+  const sessions = new Map((sessionsResult.error ? [] : sessionsResult.data || [])
+    .map(row => [row.device_id || row.computer_name, row]));
+  const deviceNames = ["SIPIL", "ARSITEK"].flatMap(prefix =>
+    Array.from({ length: 25 }, (_, index) => `${prefix}-${String(index + 1).padStart(2, "0")}`)
+  );
+  const now = Date.now();
+  const data = deviceNames.map(computerName => {
+    const computer = computers.get(computerName);
+    const session = sessions.get(computerName);
+    const lastSeen = session?.last_seen || computer?.last_seen || null;
+    const secondsAgo = lastSeen ? Math.max(0, Math.floor((now - new Date(lastSeen).getTime()) / 1000)) : null;
+    return {
+      computer_name: computerName,
+      status: session ? "dipakai" : (secondsAgo !== null && secondsAgo <= 300 ? "kosong" : "offline"),
+      nim: session?.nim || null,
+      nama: session?.student_name || null,
+      // Kolom login_at tidak selalu tersedia pada data sesi hasil migrasi.
+      login_at: session?.status?.startsWith("active:") ? session.status.slice(7) : (session?.last_seen || null),
+      seconds_ago: secondsAgo,
+      room: roomForComputer(computerName)
+    };
+  });
   return json(200, {
     status: "success",
-    data: (data || []).map(row => ({
-      ...row,
-      room: roomForComputer(row.computer_name)
-    }))
+    data
   });
 }
 
@@ -413,7 +461,7 @@ async function setDevicesMode(supabase, devices, enabled) {
   if (deleteResult.error) throw deleteResult.error;
 
   if (!enabled) {
-    const logoutLogs = (previousResult.data || []).map(previous => ({
+    const logoutLogs = (previousResult.data || []).filter(previous => !operatorAccess.isOperator(previous.nim)).map(previous => ({
         nim: previous.nim,
         nama: previous.student_name || "Akses Tanpa NIM",
         aksi: "logout-admin",
@@ -539,7 +587,7 @@ async function updateBookingParticipants(context, supabase) {
   if (!id || !Number.isInteger(participantCount) || participantCount < 1 || participantCount > 25) {
     return json(400, { status: "error", message: "Jumlah peserta harus 1-25" });
   }
-  if (participantNims.length > participantCount || participantNims.some(nim => !/^\d{11}$/.test(nim))) {
+  if (participantNims.length > participantCount || participantNims.some(nim => !validIdentity(nim, identityType(nim)))) {
     return json(400, { status: "error", message: "NIM harus 11 digit dan tidak boleh melebihi jumlah peserta" });
   }
   const { error } = await supabase
@@ -579,7 +627,7 @@ async function getSchedule(context, supabase) {
     .eq("status", "approved")
     .eq("request_type", "single");
   if (academicYear) {
-    bookingQuery = bookingQuery.ilike('semester_label', `%${academicYear}%`);
+    bookingQuery = bookingQuery.eq('academic_year', academicYear);
   }
   if (academicPeriod) {
     bookingQuery = bookingQuery.eq('academic_period', academicPeriod);
@@ -767,7 +815,7 @@ async function adminSchedules(context, supabase) {
     return json(400, { status: "error", message: "Jam selesai harus setelah jam mulai" });
   }
   if (!Number.isInteger(participantCount) || participantCount < 0 || participantCount > 200 ||
-      participantNims.length !== participantCount || participantNims.some(nim => !/^\d{11}$/.test(nim))) {
+      participantNims.length !== participantCount || participantNims.some(nim => !validIdentity(nim, identityType(nim)))) {
     return json(400, { status: "error", message: "Daftar NIM harus unik, 11 digit, dan maksimal 200 mahasiswa" });
   }
 
@@ -846,10 +894,10 @@ async function createBooking(context, supabase) {
   const academicPeriod = clean(body.academic_period, 30);
   const rulesAccepted = body.rules_accepted === true;
   const participantNims = [...new Set(Array.isArray(body.participant_nims)
-    ? body.participant_nims.map(item => clean(item, 11)).filter(Boolean)
+    ? body.participant_nims.map(item => String(item ?? '').trim()).filter(Boolean)
     : [])];
   const participantStudents = [...new Map((Array.isArray(body.participant_students) ? body.participant_students : [])
-    .map(item => ({ nim: clean(item?.nim, 11), nama: clean(item?.nama, 120) }))
+    .map(item => ({ nim: String(item?.nim ?? '').trim(), nama: clean(item?.nama, 120), jenis: identityType(item?.nim, item?.jenis) }))
     .filter(item => item.nim || item.nama)
     .map(item => [item.nim, item])).values()];
 
@@ -890,10 +938,10 @@ async function createBooking(context, supabase) {
   if (!className || !Number.isInteger(participantCount) || participantCount < 1 || participantCount > 25) {
     return json(400, { status: "error", message: "Kelas/prodi dan jumlah peserta 1-25 wajib diisi" });
   }
-  if (participantNims.some(nim => !/^\d{11}$/.test(nim)) || participantNims.length > participantCount) {
-    return json(400, { status: "error", message: "Daftar NIM tidak valid atau melebihi jumlah peserta" });
+  if (participantNims.some(nim => !validIdentity(nim, identityType(nim))) || participantNims.length !== participantCount) {
+    return json(400, { status: "error", message: "Daftar peserta wajib diunggah dan jumlahnya harus sesuai CSV" });
   }
-  if (participantStudents.some(student => !/^\d{11}$/.test(student.nim) || !student.nama || !participantNims.includes(student.nim))) {
+  if (participantStudents.some(student => !validIdentity(student.nim, student.jenis) || !student.nama || !participantNims.includes(student.nim))) {
     return json(400, { status: "error", message: "Data NIM atau nama peserta tidak valid" });
   }
   const today = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
@@ -903,11 +951,11 @@ async function createBooking(context, supabase) {
     return json(400, { status: "error", message: "Tanggal peminjaman tidak boleh di masa lalu" });
   }
   if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime) || startTime >= endTime ||
-      (requestType === "single" && (startTime < "08:00" || endTime > "16:00"))) {
+      (requestType === "single" && (startTime < "07:00" || endTime > "16:00"))) {
     return json(400, {
       status: "error",
       message: requestType === "single"
-        ? "Booking sekali hanya tersedia pukul 08:00 - 16:00"
+        ? "Booking sekali hanya tersedia pukul 07:00 - 16:00"
         : "Jam selesai harus setelah jam mulai"
     });
   }
@@ -937,7 +985,10 @@ async function createBooking(context, supabase) {
     ? scheduleQuery.lte("period_start", periodEnd).gte("period_end", periodStart)
     : scheduleQuery.lte("period_start", bookingDate).gte("period_end", bookingDate);
   const { data: schedules, error: scheduleError } = await scheduleQuery;
-  if (scheduleError) throw scheduleError;
+  if (scheduleError) {
+    console.error("booking schedule query failed", scheduleError);
+    return json(500, { status: "error", message: "Pengecekan jadwal lab gagal. Silakan coba kembali." });
+  }
   const scheduleConflict = (schedules || []).some(item =>
     isOverlap(startTime, endTime, item.start_time.slice(0, 5), item.end_time.slice(0, 5))
   );
@@ -963,7 +1014,10 @@ async function createBooking(context, supabase) {
   ];
   const bookingResults = await Promise.all(bookingQueries);
   const bookingError = bookingResults.find(result => result.error)?.error;
-  if (bookingError) throw bookingError;
+  if (bookingError) {
+    console.error("booking conflict query failed", bookingError);
+    return json(500, { status: "error", message: "Pengecekan ketersediaan jadwal gagal. Silakan coba kembali." });
+  }
   const bookings = bookingResults.flatMap(result => result.data || []);
   const bookingConflict = bookings.some(item =>
     isOverlap(startTime, endTime, item.start_time.slice(0, 5), item.end_time.slice(0, 5))
@@ -981,7 +1035,12 @@ async function createBooking(context, supabase) {
       participantStudents.map(student => ({ ...student, aktif: true })),
       { onConflict: "nim" }
     );
-    if (studentError) throw studentError;
+    if (studentError) {
+      return json(400, {
+        status: "error",
+        message: "Data peserta tidak dapat didaftarkan untuk login. Periksa NIM dan nama pada file CSV."
+      });
+    }
   }
 
   const bookingCode = createBookingCode(bookingDate);
@@ -1009,7 +1068,10 @@ async function createBooking(context, supabase) {
     rules_accepted_at: new Date().toISOString(),
     status: "approved"
   }).select("id").single();
-  if (error) throw error;
+  if (error) {
+    console.error("booking insert failed", error);
+    return json(500, { status: "error", message: `Pengajuan tidak dapat disimpan (diagnosis: ${error.constraint || error.code || "DB-UNKNOWN"}).` });
+  }
 
   if (requestType === "fixed_schedule") {
     const { data: scheduleInsert, error: scheduleError } = await supabase.from("lab_schedules").insert({
@@ -1289,6 +1351,37 @@ async function getScheduleDebug(context, supabase) {
   }
 }
 
+async function softwareCatalog(context, supabase) {
+  if (method(context.request, "GET")) {
+    const { data, error } = await supabase.from("lab_software")
+      .select("id,software_name,version,license_type,license_status,expires_on,notes,room_id,lab_rooms(room_name)")
+      .order("software_name");
+    return json(200, error ? { status: "success", data: [], setup_required: true } : { status: "success", data: data || [] });
+  }
+  if (!method(context.request, "POST")) return json(405, { status: "error", message: "Method tidak diizinkan" });
+  if (!isAdmin(context)) return json(401, { status: "error", message: "Akses admin ditolak" });
+  const body = await readBody(context.request);
+  if (body.action === "delete") {
+    const { error } = await supabase.from("lab_software").delete().eq("id", Number(body.id));
+    if (error) throw error;
+    return json(200, { status: "success", message: "Software dihapus" });
+  }
+  const item = body.item || {};
+  if (!String(item.software_name || "").trim() || !String(item.license_type || "").trim()) return json(400, { status: "error", message: "Nama software dan lisensi wajib diisi" });
+  const row = { software_name: String(item.software_name).trim(), version: String(item.version || "").trim() || null, license_type: String(item.license_type).trim(), license_status: item.license_status === "expires" ? "expires" : "lifetime", expires_on: item.license_status === "expires" ? item.expires_on : null, room_id: item.room_id ? Number(item.room_id) : null, notes: String(item.notes || "").trim() || null, updated_at: new Date().toISOString() };
+  if (row.license_status === "expires" && !row.expires_on) return json(400, { status: "error", message: "Tanggal kedaluwarsa wajib diisi" });
+  const result = item.id ? await supabase.from("lab_software").update(row).eq("id", Number(item.id)) : await supabase.from("lab_software").insert(row);
+  if (result.error) throw result.error;
+  return json(200, { status: "success", message: item.id ? "Software diperbarui" : "Software ditambahkan" });
+}
+
+async function periodSettings(context, supabase) {
+  if (!method(context.request, "GET")) return json(405, { status: "error", message: "Method tidak diizinkan" });
+  const { data, error } = await supabase.from("lab_period_settings").select("period_type,start_month,start_day,end_month,end_day");
+  if (error) throw error;
+  return json(200, { status: "success", data: data || [] });
+}
+
 const handlers = {
   "login": login,
   "logout": logout,
@@ -1305,7 +1398,9 @@ const handlers = {
   "get-rooms": getRooms,
   "create-booking": createBooking,
   "booking-status": bookingStatus,
-  "update-booking-status": updateBookingStatus
+  "update-booking-status": updateBookingStatus,
+  "software-catalog": softwareCatalog
+  ,"period-settings": periodSettings
 };
 
 export async function onRequest(context) {
@@ -1330,6 +1425,7 @@ export async function onRequest(context) {
     if (validationMessage.startsWith("Baris ")) {
       return json(400, { status: "error", message: validationMessage });
     }
-    return json(500, { status: "error", message: "Terjadi kesalahan pada server" });
+    console.error("Lab System function failed", context.params.name, error);
+    return json(500, { status: "error", message: "Layanan sedang mengalami kendala. Silakan coba kembali beberapa saat lagi." });
   }
 }

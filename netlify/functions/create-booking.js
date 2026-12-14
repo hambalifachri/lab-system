@@ -58,7 +58,9 @@ async function fixedPeriod(supabase, academicYear, periodType) {
     genap: [`${endYear}-03-01`, `${endYear}-05-31`, 'Semester Genap'],
   };
   const { data } = await supabase.from('lab_period_settings').select('start_month,start_day,end_month,end_day').eq('period_type', periodType).maybeSingle();
-  const range = data ? [`${periodType === 'gasal' ? startYear : endYear}-${String(data.start_month).padStart(2,'0')}-${String(data.start_day).padStart(2,'0')}`, `${periodType === 'gasal' ? startYear : endYear}-${String(data.end_month).padStart(2,'0')}-${String(data.end_day).padStart(2,'0')}`, defaults[periodType]?.[2]] : defaults[periodType];
+  const startsIn = periodType === 'gasal' ? startYear : endYear;
+  const endsIn = periodType === 'gasal' && data && Number(data.end_month) < Number(data.start_month) ? endYear : startsIn;
+  const range = data ? [`${startsIn}-${String(data.start_month).padStart(2,'0')}-${String(data.start_day).padStart(2,'0')}`, `${endsIn}-${String(data.end_month).padStart(2,'0')}-${String(data.end_day).padStart(2,'0')}`, defaults[periodType]?.[2]] : defaults[periodType];
   return range ? { start: range[0], end: range[1], label: `${academicYear} ${range[2]}` } : null;
 }
 
@@ -154,8 +156,8 @@ exports.handler = async function(event) {
       return response(400, { status: "error", message: "Kelas/prodi dan jumlah peserta 1-25 wajib diisi" });
     }
 
-    if (participantNims.some(nim => !validIdentity(nim, identityType(nim))) || participantNims.length > participantCount) {
-      return response(400, { status: "error", message: "Daftar NIM tidak valid atau melebihi jumlah peserta" });
+    if (participantNims.some(nim => !validIdentity(nim, identityType(nim))) || participantNims.length !== participantCount) {
+      return response(400, { status: "error", message: "Daftar peserta wajib diunggah dan jumlahnya harus sesuai CSV" });
     }
     if (participantStudents.some(student => !validIdentity(student.nim, student.jenis) || !student.nama || !participantNims.includes(student.nim))) {
       return response(400, { status: "error", message: "Data NIM atau nama peserta tidak valid" });
@@ -172,11 +174,11 @@ exports.handler = async function(event) {
     }
 
     if (!/^\d{2}:\d{2}$/.test(startTime) || !/^\d{2}:\d{2}$/.test(endTime) || startTime >= endTime ||
-        (requestType === 'single' && (startTime < "08:00" || endTime > "16:00"))) {
+        (requestType === 'single' && (startTime < "07:00" || endTime > "16:00"))) {
       return response(400, {
         status: "error",
         message: requestType === 'single'
-          ? "Booking sekali hanya tersedia pukul 08:00 - 16:00"
+          ? "Booking sekali hanya tersedia pukul 07:00 - 16:00"
           : "Jam selesai harus setelah jam mulai"
       });
     }
@@ -218,7 +220,10 @@ exports.handler = async function(event) {
       : scheduleQuery.lte('period_start', bookingDate).gte('period_end', bookingDate);
     const { data: schedules, error: scheduleError } = await scheduleQuery;
 
-    if (scheduleError) throw scheduleError;
+    if (scheduleError) {
+      console.error("booking schedule query failed", scheduleError);
+      return response(500, { status: "error", message: "Pengecekan jadwal lab gagal. Silakan coba kembali." });
+    }
 
     const scheduleConflict = (schedules || []).some(item =>
       isOverlap(startTime, endTime, item.start_time.slice(0, 5), item.end_time.slice(0, 5))
@@ -252,7 +257,10 @@ exports.handler = async function(event) {
     }
     const bookingResults = await Promise.all(bookingQueries);
     const bookingError = bookingResults.find(result => result.error)?.error;
-    if (bookingError) throw bookingError;
+    if (bookingError) {
+      console.error("booking conflict query failed", bookingError);
+      return response(500, { status: "error", message: "Pengecekan ketersediaan jadwal gagal. Silakan coba kembali." });
+    }
     const bookings = bookingResults.flatMap(result => result.data || []);
     const bookingConflict = bookings.some(item =>
       isOverlap(startTime, endTime, item.start_time.slice(0, 5), item.end_time.slice(0, 5))
@@ -271,7 +279,12 @@ exports.handler = async function(event) {
         participantStudents.map(student => ({ ...student, aktif: true })),
         { onConflict: 'nim' }
       );
-      if (studentError) throw studentError;
+      if (studentError) {
+        return response(400, {
+          status: "error",
+          message: "Data peserta tidak dapat didaftarkan untuk login. Periksa NIM dan nama pada file CSV."
+        });
+      }
     }
 
     // ================= SIMPAN BOOKING =================
@@ -308,9 +321,10 @@ exports.handler = async function(event) {
       .single();
 
     if (error) {
+      console.error("booking insert failed", error);
       return response(500, {
         status: "error",
-        message: "Gagal menyimpan peminjaman"
+        message: `Pengajuan tidak dapat disimpan (diagnosis: ${error.constraint || error.code || "DB-UNKNOWN"}).`
       });
     }
 
@@ -364,7 +378,7 @@ exports.handler = async function(event) {
     console.error("create-booking failed", error);
     return response(500, {
       status: "error",
-      message: "Gagal membuat peminjaman"
+      message: "Pengajuan belum dapat diproses. Periksa tanggal, jam, dan ruangan yang dipilih lalu coba kembali."
     });
   }
 };

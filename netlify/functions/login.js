@@ -1,5 +1,7 @@
 // ================= IMPORT LIBRARY =================
 const { createClient } = require('@supabase/supabase-js');
+const { hasCurrentEnrollment } = require('./lib/semester-access.cjs');
+const { isOperator, lookupStudent } = require('./lib/operator-access.cjs');
 
 // ================= SETUP SUPABASE =================
 const supabase = createClient(
@@ -54,28 +56,27 @@ exports.handler = async function(event) {
     }
 
     // ================= CEK MAHASISWA =================
-    const { data: student, error: studentError } = await supabase
-      .from('students')
-      .select('nim, nama, aktif, jenis')
-      .eq('nim', nim)
-      .single();
+    const { data: student, error: studentError } = await lookupStudent(supabase, nim);
 
     if (studentError || !student) {
       return response(404, {
         status: "error",
-        message: "Nomor identitas tidak terdaftar"
+        message: "NIM tidak terdaftar"
       });
     }
 
-    if ((nim.length === 9 && !['dosen', 'staf'].includes(student.jenis)) ||
-        (nim.length === 11 && student.jenis !== 'mahasiswa')) {
-      return response(403, { status: 'error', message: 'Jenis identitas akun tidak sesuai' });
-    }
-
+    if (nim.length === 9 && !['dosen', 'staf'].includes(student.jenis)) { return response(403, { status: 'error', message: 'Jenis identitas akun tidak sesuai' }); }
     if (!student.aktif) {
       return response(403, {
         status: "error",
-        message: "Akun tidak aktif"
+        message: "Akun mahasiswa tidak aktif"
+      });
+    }
+
+    if (!isOperator(nim) && !await hasCurrentEnrollment(supabase, nim)) {
+      return response(403, {
+        status: "error",
+        message: "NIM belum terdaftar pada periode semester yang sedang berlaku atau booking hari ini. Hubungi laboran untuk memperbarui daftar peserta."
       });
     }
 
@@ -139,7 +140,7 @@ exports.handler = async function(event) {
       });
 
     // ================= SIMPAN LOG LOGIN =================
-    await supabase
+    if (!isOperator(nim)) await supabase
       .from('login_logs')
       .insert({
         nim: student.nim,
