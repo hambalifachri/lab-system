@@ -191,7 +191,7 @@ exports.handler = async function(event) {
     const periodStart = clean(body.period_start, 10);
     const periodEnd = clean(body.period_end, 10);
     const participantNims = [...new Set((Array.isArray(body.participant_nims) ? body.participant_nims : [])
-      .map(item => clean(item, 11)).filter(Boolean))];
+      .map(item => String(item ?? '').trim()).filter(Boolean))];
     const participantCount = Number(body.participant_count ?? participantNims.length);
 
     if (!roomId || !DAYS.includes(dayName) || !startTime || !endTime || !subject || !semesterLabel || !PERIOD_TYPES.includes(periodType)) {
@@ -204,8 +204,8 @@ exports.handler = async function(event) {
       return response(400, { status: "error", message: "Jam selesai harus setelah jam mulai" });
     }
     if (!Number.isInteger(participantCount) || participantCount < 0 || participantCount > 200 ||
-        participantNims.length !== participantCount || participantNims.some(nim => !/^\d{11}$/.test(nim))) {
-      return response(400, { status: "error", message: "Daftar NIM harus unik, 11 digit, dan maksimal 200 mahasiswa" });
+        participantNims.length !== participantCount || participantNims.some(nim => !/^(?:\d{9}|\d{11})$/.test(nim))) {
+      return response(400, { status: "error", message: "Nomor peserta harus unik: NIM 11 digit atau nomor pegawai 9 digit, maksimal 200 peserta" });
     }
 
     const roomResult = await supabase.from("lab_rooms").select("id").eq("id", roomId).maybeSingle();

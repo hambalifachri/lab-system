@@ -39,10 +39,10 @@ exports.handler = async function(event) {
     const computerName = (body.computer_name || "").trim();
     const deviceId = (body.device_id || "").trim();
 
-    if (!/^[0-9]{11}$/.test(nim)) {
+    if (!/^(?:[0-9]{9}|[0-9]{11})$/.test(nim)) {
       return response(400, {
         status: "error",
-        message: "NIM harus 11 digit angka"
+        message: "Isi NIM 11 digit atau nomor pegawai 9 digit"
       });
     }
 
@@ -56,21 +56,26 @@ exports.handler = async function(event) {
     // ================= CEK MAHASISWA =================
     const { data: student, error: studentError } = await supabase
       .from('students')
-      .select('nim, nama, aktif')
+      .select('nim, nama, aktif, jenis')
       .eq('nim', nim)
       .single();
 
     if (studentError || !student) {
       return response(404, {
         status: "error",
-        message: "NIM tidak terdaftar"
+        message: "Nomor identitas tidak terdaftar"
       });
+    }
+
+    if ((nim.length === 9 && !['dosen', 'staf'].includes(student.jenis)) ||
+        (nim.length === 11 && student.jenis !== 'mahasiswa')) {
+      return response(403, { status: 'error', message: 'Jenis identitas akun tidak sesuai' });
     }
 
     if (!student.aktif) {
       return response(403, {
         status: "error",
-        message: "Akun mahasiswa tidak aktif"
+        message: "Akun tidak aktif"
       });
     }
 

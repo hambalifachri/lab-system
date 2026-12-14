@@ -1,6 +1,7 @@
 // ================= IMPORT LIBRARY =================
 const { createClient } = require('@supabase/supabase-js');
 const { randomBytes } = require('crypto');
+const { validIdentity, identityType } = require('../../frontend/participants');
 
 // ================= SETUP SUPABASE =================
 const supabase = createClient(
@@ -88,17 +89,18 @@ exports.handler = async function(event) {
     let purpose = clean(body.purpose, 500);
     const bookingCategory = clean(body.booking_category || 'perkuliahan', 30);
     const className = clean(body.class_name, 120);
-    const participantCount = Number(body.participant_count || 0);
+    const requestedParticipantCount = Number(body.participant_count || 0);
     const academicYear = clean(body.academic_year, 9);
     const academicPeriod = clean(body.academic_period, 30);
     const rulesAccepted = body.rules_accepted === true;
     const participantNims = [...new Set(Array.isArray(body.participant_nims)
-      ? body.participant_nims.map(item => clean(item, 11)).filter(Boolean)
+      ? body.participant_nims.map(item => String(item ?? '').trim()).filter(Boolean)
       : [])];
     const participantStudents = [...new Map((Array.isArray(body.participant_students) ? body.participant_students : [])
-      .map(item => ({ nim: clean(item?.nim, 11), nama: clean(item?.nama, 120) }))
+      .map(item => ({ nim: String(item?.nim ?? '').trim(), nama: clean(item?.nama, 120), jenis: identityType(item?.nim, item?.jenis) }))
       .filter(item => item.nim || item.nama)
       .map(item => [item.nim, item])).values()];
+    const participantCount = participantStudents.length || participantNims.length || requestedParticipantCount;
 
     if (!['single', 'fixed_schedule'].includes(requestType)) {
       return response(400, { status: "error", message: "Jenis pengajuan tidak valid" });
@@ -152,10 +154,10 @@ exports.handler = async function(event) {
       return response(400, { status: "error", message: "Kelas/prodi dan jumlah peserta 1-25 wajib diisi" });
     }
 
-    if (participantNims.some(nim => !/^\d{11}$/.test(nim)) || participantNims.length > participantCount) {
+    if (participantNims.some(nim => !validIdentity(nim, identityType(nim))) || participantNims.length > participantCount) {
       return response(400, { status: "error", message: "Daftar NIM tidak valid atau melebihi jumlah peserta" });
     }
-    if (participantStudents.some(student => !/^\d{11}$/.test(student.nim) || !student.nama || !participantNims.includes(student.nim))) {
+    if (participantStudents.some(student => !validIdentity(student.nim, student.jenis) || !student.nama || !participantNims.includes(student.nim))) {
       return response(400, { status: "error", message: "Data NIM atau nama peserta tidak valid" });
     }
 
@@ -359,6 +361,7 @@ exports.handler = async function(event) {
     });
 
   } catch (error) {
+    console.error("create-booking failed", error);
     return response(500, {
       status: "error",
       message: "Gagal membuat peminjaman"

@@ -205,11 +205,11 @@
 
     <h2>Login Lab Komputer</h2>
     <div class="subtitle">
-      Masukkan NIM untuk mengakses fasilitas laboratorium.
+      Masukkan NIM atau nomor pegawai untuk mengakses laboratorium.
     </div>
 
     <div class="form-group">
-      <label for="nim">Nomor Induk Mahasiswa</label>
+      <label for="nim">NIM / Nomor Pegawai</label>
       <input
             id="nim"
             placeholder="Contoh: 41813110065"
@@ -264,12 +264,12 @@
       const nim = document.getElementById("nim").value.trim();
 
       if (nim === "") {
-        alert("NIM wajib diisi");
+        alert("Nomor identitas wajib diisi");
         return;
       }
 
-      if (!/^[0-9]{11}$/.test(nim)) {
-        alert("NIM harus terdiri dari 11 digit angka");
+      if (!/^(?:[0-9]{9}|[0-9]{11})$/.test(nim)) {
+        alert("Isi NIM 11 digit atau nomor pegawai 9 digit");
         return;
       }
 

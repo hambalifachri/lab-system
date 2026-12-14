@@ -34,8 +34,8 @@ exports.handler = async function(event) {
     if (!id || !Number.isInteger(participantCount) || participantCount < 1 || participantCount > 25) {
       return response(400, { status: "error", message: "Jumlah peserta harus 1-25" });
     }
-    if (participantNims.length > participantCount || participantNims.some(nim => !/^\d{11}$/.test(nim))) {
-      return response(400, { status: "error", message: "NIM harus 11 digit dan tidak boleh melebihi jumlah peserta" });
+    if (participantNims.length > participantCount || participantNims.some(nim => !/^(?:\d{9}|\d{11})$/.test(nim))) {
+      return response(400, { status: "error", message: "Gunakan NIM 11 digit atau nomor pegawai 9 digit; jumlah tidak boleh melebihi peserta" });
     }
 
     const { error } = await supabase
