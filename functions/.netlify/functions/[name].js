@@ -4,6 +4,7 @@ import { createClient } from "@supabase/supabase-js";
 import semesterAccess from "../../../netlify/functions/lib/semester-access.cjs";
 import operatorAccess from "../../../netlify/functions/lib/operator-access.cjs";
 import bookingParticipants from "../../../netlify/functions/lib/booking-participants.cjs";
+import bookingTime from "../../../netlify/functions/lib/booking-time.cjs";
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 const SESSION_MAX_MS = 12 * 60 * 60 * 1000;
@@ -1365,6 +1366,11 @@ const handlers = {
   "admin-session": adminSession,
   "admin-bookings": adminBookings,
   "update-booking-participants": updateBookingParticipants,
+  "update-booking-time": async (context, supabase) => {
+    if (!method(context.request, "POST")) return json(405, { status: "error", message: "Method tidak diizinkan" });
+    if (!isAdmin(context)) return json(401, { status: "error", message: "Akses admin ditolak" });
+    return json(...await bookingTime.changeBookingTime(supabase, await readBody(context.request)));
+  },
   "admin-schedules": adminSchedules,
   "get-schedule": getSchedule,
   "debug-schedule": getScheduleDebug,

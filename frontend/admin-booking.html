@@ -27,6 +27,22 @@
         <div class="actions section-space"><button class="btn" id="saveParticipants" type="submit">Simpan Peserta</button><button class="btn secondary" type="button" onclick="participantDialog.close()">Batal</button></div>
       </form>
     </dialog>
+    <dialog id="bookingTimeDialog" class="admin-dialog" aria-labelledby="bookingTimeTitle">
+      <form id="bookingTimeForm" method="dialog">
+        <h2 id="bookingTimeTitle">Ubah Jam Booking</h2>
+        <p id="bookingTimeLabel" class="muted small"></p>
+        <p id="bookingTimeRecurring" class="notice" hidden>Perubahan berlaku untuk seluruh periode jadwal ini.</p>
+        <div class="form-grid section-space">
+          <div class="field"><label for="bookingStartTime">Mulai (WIB)</label><input id="bookingStartTime" type="time" required></div>
+          <div class="field"><label for="bookingEndTime">Selesai (WIB)</label><input id="bookingEndTime" type="time" required></div>
+        </div>
+        <p id="bookingTimeError" class="status-message" role="alert"></p>
+        <div class="actions section-space">
+          <button id="saveBookingTime" class="btn" type="submit">Simpan Jam</button>
+          <button id="cancelBookingTime" class="btn secondary" type="button">Batal</button>
+        </div>
+      </form>
+    </dialog>
   </main>
   <script>
     let token = localStorage.getItem("admin_token") || "", rows = [];
@@ -41,12 +57,51 @@
     async function api(path,options={}) { options.headers={...(options.headers||{}),"x-admin-token":token}; const response=await fetch(path,options), result=await response.json(); if(response.status===401){localStorage.removeItem("admin_token");throw new Error("Password admin salah. Muat ulang halaman.");} if(!response.ok||result.status!=="success")throw new Error(result.message||"Permintaan gagal"); return result; }
     function updateStats(){ pendingCount.textContent=rows.filter(r=>r.status==="pending").length; approvedCount.textContent=rows.filter(r=>r.status==="approved").length; rejectedCount.textContent=rows.filter(r=>r.status==="rejected").length; totalCount.textContent=rows.length; }
     function filteredRows(){ const query=searchInput.value.trim().toLowerCase(); return rows.filter(row=>(!statusFilter.value||row.status===statusFilter.value)&&(!typeFilter.value||(row.request_type||"single")===typeFilter.value)&&(!query||[row.booking_code,row.borrower_name,row.room_name,row.purpose,row.borrower_contact,row.class_name,row.academic_year,row.semester_label,periodLabels[row.academic_period]].some(value=>String(value||"").toLowerCase().includes(query)))); }
-    function renderActions(row){ const nimEdit=`<button class="btn secondary small-btn" onclick="openParticipants(${row.id})">Kelola Peserta</button>`; if(row.status==="pending")return `<div class="actions"><button class="btn success small-btn" onclick="updateStatus(${row.id},'approved')">Setujui</button><button class="btn danger small-btn" onclick="updateStatus(${row.id},'rejected')">Tolak</button>${nimEdit}</div>`; if(row.status==="approved")return `<div class="actions"><button class="btn warning small-btn" onclick="updateStatus(${row.id},'cancelled')">Batalkan</button>${nimEdit}</div>`; return `<div class="actions">${nimEdit}</div>`; }
+    function renderActions(row){ const timeEdit = ["pending","approved"].includes(row.status) ? `<button class="btn secondary small-btn" onclick="openBookingTime(${Number(row.id)})">Ubah Jam</button>` : ""; const nimEdit=`<button class="btn secondary small-btn" onclick="openParticipants(${row.id})">Kelola Peserta</button>`; if(row.status==="pending")return `<div class="actions"><button class="btn success small-btn" onclick="updateStatus(${row.id},'approved')">Setujui</button><button class="btn danger small-btn" onclick="updateStatus(${row.id},'rejected')">Tolak</button>${nimEdit}${timeEdit}</div>`; if(row.status==="approved")return `<div class="actions"><button class="btn warning small-btn" onclick="updateStatus(${row.id},'cancelled')">Batalkan</button>${nimEdit}${timeEdit}</div>`; return `<div class="actions">${nimEdit}${timeEdit}</div>`; }
     function renderRows(){ const filtered=filteredRows(); if(!filtered.length){bookingList.innerHTML=`<div class="empty">Tidak ada pengajuan yang sesuai.</div>`;return;} bookingList.innerHTML=`<div class="table-wrap"><table><thead><tr><th>Jadwal/Waktu</th><th>Ruangan</th><th>Penanggung Jawab</th><th>Kegiatan/Peserta</th><th>Status</th><th>Aksi</th></tr></thead><tbody>${filtered.map(row=>{const fixed=(row.request_type||"single")==="fixed_schedule";const scheduleText=fixed?`<span class="badge">Jadwal Tetap</span><br><strong>Setiap ${esc(row.day_name)}</strong><br><span class="muted small">${date(row.period_start)} s.d. ${date(row.period_end)}</span>`:`<span class="badge">Booking Sekali</span><br><strong>${date(row.booking_date)}</strong>`;return `<tr><td>${scheduleText}<br><span class="time small">${time(row.start_time)}-${time(row.end_time)}</span><br><span class="muted small">${esc(row.booking_code)}</span></td><td><span class="badge">${esc(row.room_name)}</span></td><td><strong>${esc(row.borrower_name)}</strong> - ${esc(row.borrower_role)}<br><span class="muted small">${esc(row.borrower_contact)}</span></td><td><strong>${esc(row.class_name)}</strong> (${Number(row.participant_count||0)} orang)<br><span class="muted small">${esc(row.semester_label||row.academic_year)} · ${esc(periodLabels[row.academic_period]||row.academic_period)}</span><br>${esc(row.purpose)}${row.admin_note?`<br><span class="muted small">Catatan: ${esc(row.admin_note)}</span>`:""}</td><td><span class="badge ${esc(row.status)}">${labels[row.status]||esc(row.status)}</span><br><span class="muted small">${row.rules_accepted_at?"Aturan disetujui":"Aturan belum disetujui"}</span></td><td>${renderActions(row)}</td></tr>`;}).join("")}</tbody></table></div>`; }
     function csvCell(value){ const text=Array.isArray(value)?value.join(" "):String(value??""); return `"${text.replaceAll('"','""')}"`; }
     function downloadCsv(filename,lines){ const link=document.createElement("a"); link.href=URL.createObjectURL(new Blob(["\ufeff"+lines.join("\r\n")],{type:"text/csv;charset=utf-8"})); link.download=filename; link.click(); URL.revokeObjectURL(link.href); }
     function exportBookings(){ const headers=["Kode","Jenis Pengajuan","Tanggal","Hari","Mulai Periode","Selesai Periode","Mulai","Selesai","Ruangan","Status","Tahun Akademik","Periode Semester","Penanggung Jawab","Peran","Kontak","Kelas/Prodi","Jumlah Peserta","NIM Peserta","Keperluan","Catatan Admin","Aturan Disetujui"]; const data=filteredRows().map(r=>[r.booking_code,(r.request_type||"single")==="fixed_schedule"?"Jadwal Tetap":"Booking Sekali",r.booking_date,r.day_name,r.period_start,r.period_end,time(r.start_time),time(r.end_time),r.room_name,labels[r.status]||r.status,r.academic_year,periodLabels[r.academic_period]||r.academic_period,r.borrower_name,r.borrower_role,r.borrower_contact,r.class_name,r.participant_count,r.participant_nims||[],r.purpose,r.admin_note,r.rules_accepted_at?"Ya":"Belum"].map(csvCell).join(",")); downloadCsv(`booking-lab-${new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0,10)}.csv`,[headers.map(csvCell).join(","),...data]); }
     const participantApi = "/.netlify/functions/update-booking-participants";
+    let timeBookingId;
+    function bookingTimeMessage(text = "") {
+      bookingTimeError.textContent = text;
+      bookingTimeError.className = text ? "status-message show error" : "status-message";
+    }
+    function openBookingTime(id) {
+      const row = rows.find(item => Number(item.id) === id);
+      if (!row || !["approved", "pending"].includes(row.status)) return;
+      timeBookingId = id;
+      bookingTimeLabel.textContent = [row.booking_code, row.room_name].join(" / ");
+      bookingTimeRecurring.hidden = row.request_type !== "fixed_schedule";
+      bookingStartTime.value = time(row.start_time);
+      bookingEndTime.value = time(row.end_time);
+      bookingTimeMessage();
+      bookingTimeDialog.showModal();
+    }
+    cancelBookingTime.onclick = () => bookingTimeDialog.close();
+    bookingTimeDialog.addEventListener("cancel", event => { if (saveBookingTime.disabled) event.preventDefault(); });
+    bookingTimeForm.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (saveBookingTime.disabled) return;
+      bookingTimeMessage();
+      const start_time = bookingStartTime.value, end_time = bookingEndTime.value;
+      if (start_time >= end_time) return bookingTimeMessage("Jam selesai harus setelah jam mulai.");
+      saveBookingTime.disabled = cancelBookingTime.disabled = true;
+      try {
+        const result = await api("/.netlify/functions/update-booking-time", {
+          method:"POST", headers:{"Content-Type":"application/json"},
+          body:JSON.stringify({id:timeBookingId,start_time,end_time})
+        });
+        bookingTimeDialog.close();
+        showMessage(result.message,"success");
+        await loadBookings();
+      } catch (error) {
+        bookingTimeMessage(error.message);
+      } finally {
+        saveBookingTime.disabled = cancelBookingTime.disabled = false;
+      }
+    });
     let participantLoad = 0, savedParticipants = [], selectedBooking = null;
     function participantMessage(text) {
       participantError.textContent = text;
