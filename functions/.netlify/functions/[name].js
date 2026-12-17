@@ -3,6 +3,7 @@ const { validIdentity, identityType } = participants;
 import { createClient } from "@supabase/supabase-js";
 import semesterAccess from "../../../netlify/functions/lib/semester-access.cjs";
 import operatorAccess from "../../../netlify/functions/lib/operator-access.cjs";
+import bookingParticipants from "../../../netlify/functions/lib/booking-participants.cjs";
 
 const SESSION_TIMEOUT_MS = 30 * 60 * 1000;
 const SESSION_MAX_MS = 12 * 60 * 60 * 1000;
@@ -568,40 +569,12 @@ async function adminBookings(context, supabase) {
 }
 
 async function updateBookingParticipants(context, supabase) {
-  if (!method(context.request, "POST")) {
-    return json(405, { status: "error", message: "Method tidak diizinkan" });
-  }
-  if (!isAdmin(context)) {
-    return json(401, { status: "error", message: "Akses admin ditolak" });
-  }
-  const body = await readBody(context.request);
-  const id = Number(body.id || 0);
-  const participantCount = Number(body.participant_count || 0);
-  const participantNims = [...new Set((Array.isArray(body.participant_nims) ? body.participant_nims : [])
-    .map(value => String(value || "").trim())
-    .filter(Boolean))];
-  const bookingResult = await supabase.from("lab_bookings").select("request_type, schedule_id").eq("id", id).maybeSingle();
-  if (bookingResult.error || !bookingResult.data) {
-    return json(404, { status: "error", message: "Booking tidak ditemukan" });
-  }
-  if (!id || !Number.isInteger(participantCount) || participantCount < 1 || participantCount > 25) {
-    return json(400, { status: "error", message: "Jumlah peserta harus 1-25" });
-  }
-  if (participantNims.length > participantCount || participantNims.some(nim => !validIdentity(nim, identityType(nim)))) {
-    return json(400, { status: "error", message: "NIM harus 11 digit dan tidak boleh melebihi jumlah peserta" });
-  }
-  const { error } = await supabase
-    .from("lab_bookings")
-    .update({ participant_count: participantCount, participant_nims: participantNims })
-    .eq("id", id);
-  if (error) throw error;
-  if (bookingResult.data.schedule_id) {
-    const scheduleUpdate = await supabase.from("lab_schedules")
-      .update({ participant_count: participantCount, participant_nims: participantNims })
-      .eq("id", bookingResult.data.schedule_id);
-    if (scheduleUpdate.error) throw scheduleUpdate.error;
-  }
-  return json(200, { status: "success", message: "Daftar NIM peserta berhasil diperbarui" });
+  const { request } = context;
+  if (!["GET", "POST"].includes(request.method)) return json(405, { status: "error", message: "Method tidak diizinkan" });
+  if (!isAdmin(context)) return json(401, { status: "error", message: "Akses admin ditolak" });
+  const body = request.method === "POST" ? await readBody(request) : {};
+  const id = Number(request.method === "GET" ? new URL(request.url).searchParams.get("id") : body.id);
+  return json(...await bookingParticipants.manageParticipants(supabase, request.method, id, body));
 }
 
 async function getSchedule(context, supabase) {
